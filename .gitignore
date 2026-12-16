@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Personal PhD project folder (CV, synced positions.json — never commit to GitHub)
+my-phd/
+
+# Local databases & personal backups (never commit personal application data)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+phd-track-backup-*.json
+phd-track-positions-*.csv
+
+# OS / Editor
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+*.log
