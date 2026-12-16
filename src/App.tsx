@@ -119,6 +119,12 @@ export default function App() {
   const handleSaveSettings = async (patch: Partial<AppSettings>) => {
     const next = await saveSettings(patch);
     setSettings(next);
+    if (patch.syncFilePath !== undefined) {
+      const synced = await pollExternalSync();
+      if (synced) {
+        setPositions(synced);
+      }
+    }
   };
 
   const handleOpenNew = () => {

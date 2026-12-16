@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Bell, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Bell, FolderSync, X } from 'lucide-react';
 import { AppSettings } from '../types/phd';
 import { sendTestNotification } from '../lib/notifications';
 
@@ -19,8 +19,20 @@ export function SettingsModal({
   onSave,
 }: SettingsModalProps) {
   const [testStatus, setTestStatus] = useState<string | null>(null);
+  const [syncPathDraft, setSyncPathDraft] = useState(settings.syncFilePath);
+  const [syncSaved, setSyncSaved] = useState(false);
+
+  useEffect(() => {
+    setSyncPathDraft(settings.syncFilePath);
+  }, [settings.syncFilePath, isOpen]);
 
   if (!isOpen) return null;
+
+  const handleSaveSyncPath = async () => {
+    await onSave({ syncFilePath: syncPathDraft.trim() });
+    setSyncSaved(true);
+    window.setTimeout(() => setSyncSaved(false), 2000);
+  };
 
   const toggleThreshold = (day: number) => {
     const exists = settings.notifyThresholds.includes(day);
@@ -100,6 +112,33 @@ export function SettingsModal({
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              <FolderSync size={14} className="text-indigo-500" />
+              <span>Antigravity Live Sync File</span>
+            </div>
+            <div className="text-[11px] text-zinc-400">
+              Leave blank to auto-sync with{' '}
+              <code>~/Documents/PhDTrack-EU/my-phd/positions.json</code>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={syncPathDraft}
+                onChange={(e) => setSyncPathDraft(e.target.value)}
+                placeholder="~/Documents/PhDTrack-EU/my-phd/positions.json"
+                className="flex-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-800 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveSyncPath()}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                {syncSaved ? 'Saved' : 'Save'}
+              </button>
             </div>
           </div>
 

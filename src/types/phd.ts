@@ -81,6 +81,7 @@ export interface AppSettings {
   notificationsEnabled: boolean;
   notifyThresholds: number[]; // days before deadline, e.g. [14, 7, 3, 1]
   lastNotifiedDate: string | null; // YYYY-MM-DD
+  syncFilePath: string; // optional override for my-phd/positions.json in desktop app
 }
 
 export interface ExportBundle {
@@ -200,4 +201,5 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notificationsEnabled: true,
   notifyThresholds: [14, 7, 3, 1],
   lastNotifiedDate: null,
+  syncFilePath: '',
 };

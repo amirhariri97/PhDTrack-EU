@@ -1,6 +1,6 @@
 [package]
 name = "phd-track"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lightweight local-first desktop app for tracking EU PhD applications"
 authors = ["PhDTrack Contributors"]
 edition = "2021"

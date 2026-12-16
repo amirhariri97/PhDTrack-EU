@@ -94,6 +94,157 @@ function safeParseJson<T>(raw: string, fallback: T): T {
 // ---------- LocalStorage fallback helpers (for browser dev & tests) ----------
 
 let lastSyncedMtimeMs = 0;
+let cachedSyncFilePath: string | null = null;
+
+export function resetSyncTracking(): void {
+  lastSyncedMtimeMs = 0;
+}
+
+function normalizePosition(raw: Partial<Position>): Position {
+  const now = new Date().toISOString();
+  const id = raw.id && typeof raw.id === 'string' ? raw.id : generateId();
+  return {
+    id,
+    title: raw.title ?? 'Untitled Position',
+    university: raw.university ?? '',
+    country: raw.country ?? '',
+    city: raw.city ?? '',
+    positionType: raw.positionType ?? 'advertised_position',
+    status: raw.status ?? 'saved',
+    result: raw.result ?? 'pending',
+    deadline: raw.deadline ?? null,
+    isRollingDeadline: Boolean(raw.isRollingDeadline),
+    url: raw.url ?? '',
+    fitScore: typeof raw.fitScore === 'number' ? raw.fitScore : 3,
+    priority: raw.priority ?? 'medium',
+    pros: raw.pros ?? '',
+    cons: raw.cons ?? '',
+    alignmentNotes: raw.alignmentNotes ?? '',
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    notes: raw.notes ?? '',
+    createdAt: raw.createdAt ?? now,
+    updatedAt: raw.updatedAt ?? now,
+    checklist: Array.isArray(raw.checklist)
+      ? raw.checklist.map((item, idx) => ({
+          id: item.id || generateId(),
+          positionId: id,
+          label: item.label ?? '',
+          isDone: Boolean(item.isDone),
+          sortOrder: typeof item.sortOrder === 'number' ? item.sortOrder : idx,
+        }))
+      : [],
+    events: Array.isArray(raw.events)
+      ? raw.events.map((ev) => ({
+          id: ev.id || generateId(),
+          positionId: id,
+          title: ev.title ?? '',
+          eventType: ev.eventType ?? 'other',
+          eventDate: ev.eventDate ?? '',
+          notes: ev.notes ?? '',
+        }))
+      : [],
+  };
+}
+
+async function getConfiguredSyncFilePath(): Promise<string> {
+  if (cachedSyncFilePath !== null) return cachedSyncFilePath;
+  const settings = await getSettings();
+  cachedSyncFilePath = settings.syncFilePath ?? '';
+  return cachedSyncFilePath;
+}
+
+async function replaceSqlitePositions(positions: Position[]): Promise<void> {
+  const db = await getSqlDb();
+  await db.execute('DELETE FROM calendar_events');
+  await db.execute('DELETE FROM checklist_items');
+  await db.execute('DELETE FROM positions');
+
+  for (const position of positions) {
+    await db.execute(
+      `INSERT INTO positions (
+        id, title, university, country, city, position_type, status, result,
+        deadline, is_rolling_deadline, url, fit_score, priority,
+        pros, cons, alignment_notes, tags, notes, created_at, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+      [
+        position.id,
+        position.title,
+        position.university,
+        position.country,
+        position.city,
+        position.positionType,
+        position.status,
+        position.result,
+        position.deadline,
+        position.isRollingDeadline ? 1 : 0,
+        position.url,
+        position.fitScore,
+        position.priority,
+        position.pros,
+        position.cons,
+        position.alignmentNotes,
+        JSON.stringify(position.tags),
+        position.notes,
+        position.createdAt,
+        position.updatedAt,
+      ]
+    );
+
+    for (const item of position.checklist) {
+      await db.execute(
+        `INSERT INTO checklist_items (id, position_id, label, is_done, sort_order)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          item.id,
+          position.id,
+          item.label,
+          item.isDone ? 1 : 0,
+          item.sortOrder,
+        ]
+      );
+    }
+
+    for (const ev of position.events) {
+      await db.execute(
+        `INSERT INTO calendar_events (id, position_id, title, event_type, event_date, notes)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          ev.id,
+          position.id,
+          ev.title,
+          ev.eventType,
+          ev.eventDate,
+          ev.notes,
+        ]
+      );
+    }
+  }
+}
+
+async function pushPositionsToTauriSyncFile(
+  positions?: Position[]
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const [{ invoke }, syncPath, list] = await Promise.all([
+      import('@tauri-apps/api/core'),
+      getConfiguredSyncFilePath(),
+      positions ? Promise.resolve(positions) : listPositions(),
+    ]);
+    const res = await invoke<{ ok: boolean; mtimeMs: number; path: string }>(
+      'write_sync_positions',
+      {
+        positions: list,
+        customPath: syncPath || null,
+      }
+    );
+    if (res && typeof res.mtimeMs === 'number') {
+      lastSyncedMtimeMs = res.mtimeMs;
+    }
+  } catch {
+    // Ignore sync write errors so local SQLite operations never fail
+  }
+}
 
 function canUseDevSync(): boolean {
   return (
@@ -125,9 +276,47 @@ async function pushPositionsToSyncFile(positions: Position[]): Promise<void> {
 
 /**
  * Checks `my-phd/positions.json` for external updates (e.g., written by Antigravity).
+ * Works in both the installed Tauri desktop app and browser dev mode.
  * Returns the updated Position[] if the file changed, or null if unchanged.
  */
 export async function pollExternalSync(): Promise<Position[] | null> {
+  if (isTauriRuntime()) {
+    try {
+      const [{ invoke }, syncPath] = await Promise.all([
+        import('@tauri-apps/api/core'),
+        getConfiguredSyncFilePath(),
+      ]);
+      const data = await invoke<{
+        exists: boolean;
+        mtimeMs: number;
+        path: string;
+        positions: Partial<Position>[];
+      }>('read_sync_positions', {
+        customPath: syncPath || null,
+      });
+
+      if (!data.exists) {
+        const local = await listPositions();
+        if (local.length > 0) {
+          await pushPositionsToTauriSyncFile(local);
+        }
+        return null;
+      }
+
+      if (data.mtimeMs > lastSyncedMtimeMs) {
+        lastSyncedMtimeMs = data.mtimeMs;
+        const normalized = Array.isArray(data.positions)
+          ? data.positions.map(normalizePosition)
+          : [];
+        await replaceSqlitePositions(normalized);
+        return normalized;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   if (!canUseDevSync()) return null;
   try {
     const res = await fetch('/api/sync/positions');
@@ -149,10 +338,7 @@ export async function pollExternalSync(): Promise<Position[] | null> {
 
     if (data.mtimeMs > lastSyncedMtimeMs) {
       lastSyncedMtimeMs = data.mtimeMs;
-      const normalized = data.positions.map((p) => ({
-        ...p,
-        result: p.result ?? 'pending',
-      }));
+      const normalized = data.positions.map(normalizePosition);
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(LS_POSITIONS_KEY, JSON.stringify(normalized));
       }
@@ -362,6 +548,7 @@ export async function createPosition(input: PositionInput): Promise<Position> {
     );
   }
 
+  void pushPositionsToTauriSyncFile();
   return position;
 }
 
@@ -444,6 +631,7 @@ export async function updatePosition(
       id,
     ]
   );
+  void pushPositionsToTauriSyncFile();
 }
 
 export async function deletePosition(id: string): Promise<void> {
@@ -456,6 +644,7 @@ export async function deletePosition(id: string): Promise<void> {
   await db.execute('DELETE FROM checklist_items WHERE position_id = $1', [id]);
   await db.execute('DELETE FROM calendar_events WHERE position_id = $1', [id]);
   await db.execute('DELETE FROM positions WHERE id = $1', [id]);
+  void pushPositionsToTauriSyncFile();
 }
 
 // ---------- Checklist ----------
@@ -509,6 +698,7 @@ export async function addChecklistItem(
     new Date().toISOString(),
     positionId,
   ]);
+  void pushPositionsToTauriSyncFile();
   return { id, positionId, label, isDone: false, sortOrder };
 }
 
@@ -542,6 +732,7 @@ export async function toggleChecklistItem(
     new Date().toISOString(),
     positionId,
   ]);
+  void pushPositionsToTauriSyncFile();
 }
 
 export async function deleteChecklistItem(
@@ -564,6 +755,7 @@ export async function deleteChecklistItem(
 
   const db = await getSqlDb();
   await db.execute('DELETE FROM checklist_items WHERE id = $1', [itemId]);
+  void pushPositionsToTauriSyncFile();
 }
 
 // ---------- Calendar Events ----------
@@ -607,6 +799,7 @@ export async function addCalendarEvent(
       created.notes,
     ]
   );
+  void pushPositionsToTauriSyncFile();
   return created;
 }
 
@@ -626,6 +819,7 @@ export async function deleteCalendarEvent(
 
   const db = await getSqlDb();
   await db.execute('DELETE FROM calendar_events WHERE id = $1', [eventId]);
+  void pushPositionsToTauriSyncFile();
 }
 
 // ---------- Settings ----------
@@ -651,6 +845,7 @@ export async function getSettings(): Promise<AppSettings> {
         )
       : DEFAULT_SETTINGS.notifyThresholds,
     lastNotifiedDate: map.get('lastNotifiedDate') || null,
+    syncFilePath: map.get('syncFilePath') ?? DEFAULT_SETTINGS.syncFilePath,
   };
 }
 
@@ -659,6 +854,10 @@ export async function saveSettings(
 ): Promise<AppSettings> {
   const current = await getSettings();
   const next: AppSettings = { ...current, ...patch };
+  if (patch.syncFilePath !== undefined) {
+    cachedSyncFilePath = next.syncFilePath;
+    resetSyncTracking();
+  }
 
   if (!isTauriRuntime()) {
     writeLsSettings(next);
@@ -671,6 +870,7 @@ export async function saveSettings(
     ['notificationsEnabled', String(next.notificationsEnabled)],
     ['notifyThresholds', JSON.stringify(next.notifyThresholds)],
     ['lastNotifiedDate', next.lastNotifiedDate ?? ''],
+    ['syncFilePath', next.syncFilePath ?? ''],
   ];
 
   for (const [key, value] of entries) {
